@@ -78,3 +78,76 @@ fn segments_share_a_submit_info_until_an_event_wait_or_signal() {
     );
     assert!(shape(&[]).is_empty());
 }
+
+#[test]
+fn progress_waits_reach_every_submit_info_without_splitting_shared_commands() {
+    let progress = vk::Semaphore::from_raw(99);
+    let mut segments = vec![
+        Staged {
+            waits: Vec::new(),
+            command: command(1),
+            signals: Vec::new(),
+        },
+        Staged {
+            waits: Vec::new(),
+            command: command(2),
+            signals: vec![semaphore(10, 5)],
+        },
+        Staged {
+            waits: Vec::new(),
+            command: command(3),
+            signals: Vec::new(),
+        },
+        Staged {
+            waits: vec![semaphore(11, 7)],
+            command: command(4),
+            signals: vec![semaphore(99, 42)],
+        },
+    ];
+
+    let before_shapes: Vec<(usize, Vec<u64>, usize)> = infos(&segments)
+        .into_iter()
+        .map(|info| {
+            (
+                info.waits.len(),
+                info.commands
+                    .iter()
+                    .map(|c| c.command_buffer.as_raw())
+                    .collect(),
+                info.signals.len(),
+            )
+        })
+        .collect();
+    assert_eq!(before_shapes.len(), 3);
+
+    crate::submit::chain_progress_waits(&mut segments, progress, 41);
+
+    let after = infos(&segments);
+    assert_eq!(
+        after.len(),
+        3,
+        "chaining progress waits must preserve existing Info boundaries"
+    );
+    for (idx, info) in after.iter().enumerate() {
+        let cmds: Vec<u64> = info
+            .commands
+            .iter()
+            .map(|c| c.command_buffer.as_raw())
+            .collect();
+        assert_eq!(cmds, before_shapes[idx].1);
+        let chained: Vec<_> = info
+            .waits
+            .iter()
+            .filter(|w| w.semaphore == progress && w.value == 41)
+            .collect();
+        assert_eq!(
+            chained.len(),
+            1,
+            "every SubmitInfo2 in the batch (including index {idx}) must wait on prev_progress"
+        );
+        assert_eq!(
+            chained[0].stage_mask.as_raw(),
+            vk::PipelineStageFlags2::ALL_COMMANDS.as_raw()
+        );
+    }
+}

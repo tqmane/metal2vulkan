@@ -206,6 +206,9 @@ pub(crate) struct Work {
     /// submission that left no upload unsent: they count against [`UPLOAD_BYTES`]. A texture's
     /// release adds without the work lock, which its drop may run under.
     released: AtomicU64,
+    /// Progress value of the last `vkQueueSubmit2` call that signaled `done.progress`, read and
+    /// updated under the runtime queue lock so each later submission chains behind it on the GPU.
+    submitted_progress: AtomicU64,
     /// For the device tests: a commit began its count of the wait for the work lock.
     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
     pub(crate) counting: AtomicBool,
@@ -603,6 +606,32 @@ pub(crate) struct Info<'a> {
     pub(crate) signals: &'a [vk::SemaphoreSubmitInfo<'static>],
 }
 
+/// Chains each [`VkSubmitInfo2`](vk::SubmitInfo2) root segment in `part` behind `prev_progress`
+/// on `progress` at `ALL_COMMANDS`, keeping [`infos`] merge boundaries intact so every submit
+/// info in a multi-info submission waits on the prior GPU batch.
+pub(crate) fn chain_progress_waits(
+    part: &mut [Staged],
+    progress: vk::Semaphore,
+    prev_progress: u64,
+) {
+    if prev_progress == 0 {
+        return;
+    }
+    let mut prev_signaled = true;
+    for staged in part.iter_mut() {
+        let starts_new_info = prev_signaled || !staged.waits.is_empty();
+        prev_signaled = !staged.signals.is_empty();
+        if starts_new_info {
+            staged.waits.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(progress)
+                    .value(prev_progress)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+            );
+        }
+    }
+}
+
 /// The submit infos of a submission's segments, in order: a segment that waits on nothing joins
 /// the info before it where that one signals nothing, so only a signal, or the wait for a sparse
 /// bind, starts a new one. The GPU runs the command buffers of one info in order, as it runs those of consecutive
@@ -675,6 +704,7 @@ impl Work {
             spans: Condvar::new(),
             wake_at: AtomicU64::new(u64::MAX),
             released: AtomicU64::new(0),
+            submitted_progress: AtomicU64::new(0),
             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
             counting: AtomicBool::new(false),
             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
@@ -2872,7 +2902,12 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
         // buffers and each copy-in ahead of the one that takes it: counted before the calls, as
         // each call is.
         (core.counters).runtime_command_buffers((uploads.len() + copy_ins.len()) as u64);
-        for (_, part) in &parts {
+        let mut prev_progress = core.work.submitted_progress.load(Ordering::Relaxed);
+        for (_, part) in &mut parts {
+            // Order each `vkQueueSubmit2` batch after the previous batch's `done.progress` signal
+            // at `ALL_COMMANDS`: across separate `vkQueueSubmit2` calls, an intra-command-buffer
+            // barrier alone is insufficient on WDDM2 Vulkan drivers without a semaphore wait.
+            chain_progress_waits(part, core.done.progress, prev_progress);
             let merged = infos(part);
             let infos: Vec<vk::SubmitInfo2<'_>> = merged
                 .iter()
@@ -2896,11 +2931,23 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
             }
             let began = times::host_time();
             // SAFETY: every command buffer is executable and in no other pending submission;
-            // the one wait, a sparse bind's, is on a signal submitted earlier, and every signal
-            // raises its semaphore;
+            // each wait (any sparse bind's and any earlier submission's `done.progress`) is on a
+            // signal submitted earlier, and every signal raises its semaphore;
             // the queue is held.
             ok = unsafe { device.queue_submit2(*queue, &infos, vk::Fence::null()) }
                 .map_err(DeviceLoss::of("vkQueueSubmit2"));
+            if ok.is_ok() {
+                if let Some(last_sig) = part.iter().rev().find_map(|s| {
+                    s.signals
+                        .iter()
+                        .find(|sig| sig.semaphore == core.done.progress)
+                }) {
+                    prev_progress = last_sig.value;
+                    core.work
+                        .submitted_progress
+                        .store(prev_progress, Ordering::Relaxed);
+                }
+            }
             let nanos = times::host_time().saturating_sub(began);
             core.counters.submit_call(nanos);
             if call.met_free() {
