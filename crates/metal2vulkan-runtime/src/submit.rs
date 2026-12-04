@@ -2936,6 +2936,17 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
             // the queue is held.
             ok = unsafe { device.queue_submit2(*queue, &infos, vk::Fence::null()) }
                 .map_err(DeviceLoss::of("vkQueueSubmit2"));
+            // On Windows WDDM2 (measured on RTX 4070 SUPER / NVIDIA 616.56), GPU-only
+            // barriers and timeline semaphore waits across submissions leave Liquid Glass
+            // backdrop textures reading pure black over host-memory imports; draining the
+            // runtime queue per submission eliminates the hazard cleanly.
+            #[cfg(target_os = "windows")]
+            if ok.is_ok() {
+                // SAFETY: the runtime queue lock is held and every wait submitted above is
+                // already met by an earlier signal on this queue.
+                ok = unsafe { device.queue_wait_idle(*queue) }
+                    .map_err(DeviceLoss::of("vkQueueWaitIdle"));
+            }
             if ok.is_ok() {
                 if let Some(last_sig) = part.iter().rev().find_map(|s| {
                     s.signals
