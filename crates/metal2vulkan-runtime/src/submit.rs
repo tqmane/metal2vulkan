@@ -2936,6 +2936,15 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
             // the queue is held.
             ok = unsafe { device.queue_submit2(*queue, &infos, vk::Fence::null()) }
                 .map_err(DeviceLoss::of("vkQueueSubmit2"));
+            #[cfg(target_os = "windows")]
+            if ok.is_ok() {
+                // Wait for the WDDM2 queue to finish each submission before returning: on NVIDIA
+                // WDDM2 (RTX 4070 SUPER 616.56), GPU-only pipeline barriers and timeline semaphore
+                // waits still leave cross-submission Liquid Glass backdrop tiles pure black.
+                // SAFETY: `queue` is held under `core.queues.runtime` and the device is live.
+                ok = unsafe { device.queue_wait_idle(*queue) }
+                    .map_err(DeviceLoss::of("vkQueueWaitIdle"));
+            }
             // On Windows WDDM2 (measured on RTX 4070 SUPER / NVIDIA 616.56), GPU-only
             // barriers and timeline semaphore waits across submissions leave Liquid Glass
             // backdrop textures reading pure black over host-memory imports; draining the
