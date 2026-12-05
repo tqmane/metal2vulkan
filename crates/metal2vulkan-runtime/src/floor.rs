@@ -1549,17 +1549,24 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
     {
         *(feature.field)(&mut features) = *(feature.field)(&mut reported);
     }
+    // NVIDIA's proprietary Vulkan driver produces corrupted (solid black) Liquid Glass
+    // surfaces and widgets on RTX 4070 SUPER (driver 616.56) when CoreAnimation reads
+    // color attachments via VK_EXT_attachment_feedback_loop_layout, omits formats via
+    // shaderStorageImageReadWithoutFormat, or uses dynamic OpImageSample* Offset via
+    // VK_KHR_maintenance8. Disable these three lossless optional paths on
+    // NVIDIA_PROPRIETARY so metal2vulkan uses its coherent shadow-copy, per-format
+    // storage read checks, and lowered offset arithmetic while preserving all 3D/compute
+    // features (mesh shaders, barycentrics, ICBs, pixel interlock, fp64, int64 atomics).
+    let nvidia_proprietary = device.vulkan12.driver_id == vk::DriverId::NVIDIA_PROPRIETARY;
+    if nvidia_proprietary {
+        features.core.shader_storage_image_read_without_format = vk::FALSE;
+        features.maintenance8.maintenance8 = vk::FALSE;
+    }
     let listed =
         |extension: &CStr| (device.extensions.iter()).any(|name| name.as_c_str() == extension);
     // The floor's limits hold the sampled-texture array's second elements
     // (`arrays::SAMPLED_ELEMENTS`): every device that meets it reads attachments.
     let attachment_reads = true;
-    // NVIDIA's proprietary Vulkan driver produces corrupted (solid black) tiles when
-    // CoreAnimation reads color attachments via VK_EXT_attachment_feedback_loop_layout
-    // under dynamic rendering (observed on RTX 4070 SUPER / driver 616.56). Fall back
-    // to metal2vulkan-runtime's shadow-copy path (`feedback_loop = false`) on
-    // NVIDIA_PROPRIETARY so attachment reads remain coherent without disabling the GPU.
-    let nvidia_proprietary = device.vulkan12.driver_id == vk::DriverId::NVIDIA_PROPRIETARY;
     let feedback_loop = !nvidia_proprietary
         && ATTACHMENT_READ_EXTENSIONS.iter().all(|&name| listed(name))
         && (ATTACHMENT_READS.iter()).all(|feature| *(feature.field)(&mut reported) == vk::TRUE);
@@ -1632,7 +1639,9 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
             .chain(
                 OPTIONAL_EXTENSIONS
                     .iter()
-                    .filter(|&&extension| listed(extension)),
+                    .filter(|&&extension| {
+                        listed(extension) && !(nvidia_proprietary && extension == MAINTENANCE8)
+                    }),
             )
             .chain(ATTACHMENT_READ_EXTENSIONS.iter().filter(|_| feedback_loop))
             .chain(BORDER_SWIZZLE_EXTENSIONS.iter().filter(|_| border_swizzle))

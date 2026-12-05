@@ -2669,3 +2669,73 @@ fn a_device_that_does_not_calibrate_the_host_clock_is_below_the_floor() {
     );
     assert!(TIME_DOMAINS[1] == crate::HOST_DOMAIN);
 }
+
+/// On NVIDIA's proprietary Vulkan driver, attachment feedback loops, formatless storage image
+/// reads, and `VK_KHR_maintenance8` dynamic texel offsets are disabled while all 3D/compute
+/// extensions (pixel interlock, linear color attachments, barycentrics, mesh shaders) stay on.
+#[test]
+fn nvidia_proprietary_disables_liquid_glass_blackout_paths_and_keeps_3d_features() {
+    use crate::floor::{shader_enables, MAINTENANCE8};
+    use metal2vulkan::device::{VkExtension, VkFeature};
+
+    let mut device = at_the_floor();
+    device.vulkan12.driver_id = vk::DriverId::NVIDIA_PROPRIETARY;
+    device
+        .extensions
+        .push(ash::ext::attachment_feedback_loop_layout::NAME.to_owned());
+    device
+        .features
+        .feedback_loop
+        .attachment_feedback_loop_layout = vk::TRUE;
+    device
+        .features
+        .core
+        .shader_storage_image_read_without_format = vk::TRUE;
+    device.extensions.push(MAINTENANCE8.to_owned());
+    device.features.maintenance8.maintenance8 = vk::TRUE;
+    device
+        .extensions
+        .push(ash::ext::fragment_shader_interlock::NAME.to_owned());
+    device
+        .features
+        .interlock
+        .fragment_shader_pixel_interlock = vk::TRUE;
+    device
+        .extensions
+        .push(ash::nv::linear_color_attachment::NAME.to_owned());
+    device.features.linear_attachment.linear_color_attachment = vk::TRUE;
+    device
+        .extensions
+        .push(ash::khr::fragment_shader_barycentric::NAME.to_owned());
+    device.features.barycentric.fragment_shader_barycentric = vk::TRUE;
+    device.extensions.push(ash::ext::mesh_shader::NAME.to_owned());
+    device.features.mesh.task_shader = vk::TRUE;
+    device.features.mesh.mesh_shader = vk::TRUE;
+    device.features.core.multi_draw_indirect = vk::TRUE;
+
+    let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+    let enables = shader_enables(&capabilities);
+
+    assert!(!capabilities.feedback_loop);
+    assert!(!capabilities.storage_read_without_format);
+    assert!(!capabilities.texel_offset_operand);
+    assert!(!capabilities.extensions.contains(&MAINTENANCE8));
+    assert!(!capabilities
+        .extensions
+        .contains(&ash::ext::attachment_feedback_loop_layout::NAME));
+    assert!(!enables.features.contains(&VkFeature::Maintenance8));
+    assert!(!enables.extensions.contains(&VkExtension::KhrMaintenance8));
+
+    assert!(capabilities
+        .extensions
+        .contains(&ash::ext::fragment_shader_interlock::NAME));
+    assert!(capabilities
+        .extensions
+        .contains(&ash::nv::linear_color_attachment::NAME));
+    assert!(capabilities
+        .extensions
+        .contains(&ash::khr::fragment_shader_barycentric::NAME));
+    assert!(capabilities
+        .extensions
+        .contains(&ash::ext::mesh_shader::NAME));
+}
