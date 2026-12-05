@@ -1554,7 +1554,14 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
     // The floor's limits hold the sampled-texture array's second elements
     // (`arrays::SAMPLED_ELEMENTS`): every device that meets it reads attachments.
     let attachment_reads = true;
-    let feedback_loop = ATTACHMENT_READ_EXTENSIONS.iter().all(|&name| listed(name))
+    // NVIDIA's proprietary Vulkan driver produces corrupted (solid black) tiles when
+    // CoreAnimation reads color attachments via VK_EXT_attachment_feedback_loop_layout
+    // under dynamic rendering (observed on RTX 4070 SUPER / driver 616.56). Fall back
+    // to metal2vulkan-runtime's shadow-copy path (`feedback_loop = false`) on
+    // NVIDIA_PROPRIETARY so attachment reads remain coherent without disabling the GPU.
+    let nvidia_proprietary = device.vulkan12.driver_id == vk::DriverId::NVIDIA_PROPRIETARY;
+    let feedback_loop = !nvidia_proprietary
+        && ATTACHMENT_READ_EXTENSIONS.iter().all(|&name| listed(name))
         && (ATTACHMENT_READS.iter()).all(|feature| *(feature.field)(&mut reported) == vk::TRUE);
     if feedback_loop {
         for feature in ATTACHMENT_READS {
