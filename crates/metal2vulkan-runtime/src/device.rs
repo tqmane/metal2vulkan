@@ -760,17 +760,20 @@ impl Device {
         let mut vulkan11 = vk::PhysicalDeviceVulkan11Properties::default();
         let mut vulkan12 = vk::PhysicalDeviceVulkan12Properties::default();
         let mut vulkan13 = vk::PhysicalDeviceVulkan13Properties::default();
-        let mut properties = vk::PhysicalDeviceProperties2::default()
-            .push_next(&mut vulkan11)
-            .push_next(&mut vulkan12)
-            .push_next(&mut vulkan13);
-        // SAFETY: as for the floor check; the device is Vulkan 1.3, which defines the three
-        // structures.
-        unsafe { vk_instance.get_physical_device_properties2(raw, &mut properties) };
-        answer(&mut properties.properties.limits);
-        let max_allocations = properties.properties.limits.max_memory_allocation_count;
-        let granularity = properties.properties.limits.buffer_image_granularity;
-        let atom = properties.properties.limits.non_coherent_atom_size;
+        let mut properties = {
+            let mut properties = vk::PhysicalDeviceProperties2::default()
+                .push_next(&mut vulkan11)
+                .push_next(&mut vulkan12)
+                .push_next(&mut vulkan13);
+            // SAFETY: as for the floor check; the device is Vulkan 1.3, which defines the three
+            // structures.
+            unsafe { vk_instance.get_physical_device_properties2(raw, &mut properties) };
+            properties.properties
+        };
+        answer(&mut properties.limits);
+        let max_allocations = properties.limits.max_memory_allocation_count;
+        let granularity = properties.limits.buffer_image_granularity;
+        let atom = properties.limits.non_coherent_atom_size;
         let counters = Counters::new();
         let caches = Caches::new(
             options.pipeline_cache_dir.as_deref(),
@@ -801,14 +804,22 @@ impl Device {
         } else {
             Arc::clone(&runtime)
         };
+        // On NVIDIA's proprietary Vulkan driver (discrete GPUs such as RTX 4070 SUPER),
+        // macOS 27 (Apple Silicon-only, always hasUnifiedMemory=YES) Liquid Glass and
+        // CoreAnimation backdrops turn solid black/dark-gray after ~2-3 minutes or focus
+        // transitions under two-copy Managed memory (unified_memory=false). Presenting
+        // unified_memory=true keeps all MTLStorageModePrivate allocations in NVIDIA
+        // DEVICE_LOCAL VRAM while serving Managed/Shared-heap/HostMemory textures over
+        // coherent Shared memory, eliminating both Liquid Glass blackouts and 3.4+ GB of
+        // host-memory over-copies.
         let unified_memory = matches!(
-            properties.properties.device_type,
+            properties.device_type,
             vk::PhysicalDeviceType::INTEGRATED_GPU | vk::PhysicalDeviceType::CPU
-        );
+        ) || vulkan12.driver_id == vk::DriverId::NVIDIA_PROPRIETARY;
         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
         let unified_memory = unified_memory && !options.two_copies;
         let ticks = Ticks::new(
-            properties.properties.limits.timestamp_period,
+            properties.limits.timestamp_period,
             families[family as usize].timestamp_valid_bits,
         );
         let calibrated = ash::ext::calibrated_timestamps::Device::new(vk_instance, &device);
@@ -825,7 +836,7 @@ impl Device {
         #[cfg(unix)]
         let imports = imports.with_sparse(
             &device,
-            sparse.then_some(properties.properties.limits.sparse_address_space_size),
+            sparse.then_some(properties.limits.sparse_address_space_size),
         );
         // SAFETY: as above.
         let exports = unsafe { Exports::new(vk_instance, raw, &device, &capabilities.extensions) };
@@ -864,7 +875,7 @@ impl Device {
             let entries = unsafe { crate::dgc::Dgc::load(vk_instance, device.handle()) }?;
             Some(crate::indirect::Indirect::new(entries, limits))
         });
-        let limits = &properties.properties.limits;
+        let limits = &properties.limits;
         // The sampler arrays' two defaults count against the device's samplers too.
         let sampler_cap = limits.max_sampler_allocation_count.saturating_sub(2);
         let max_block_len = vulkan11

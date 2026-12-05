@@ -2670,9 +2670,10 @@ fn a_device_that_does_not_calibrate_the_host_clock_is_below_the_floor() {
     assert!(TIME_DOMAINS[1] == crate::HOST_DOMAIN);
 }
 
-/// On NVIDIA's proprietary Vulkan driver, attachment feedback loops, formatless storage image
-/// reads, and `VK_KHR_maintenance8` dynamic texel offsets are disabled while all 3D/compute
-/// extensions (pixel interlock, linear color attachments, barycentrics, mesh shaders) stay on.
+/// On NVIDIA's proprietary Vulkan driver, formatless storage image reads and
+/// `VK_KHR_maintenance8` dynamic texel offsets are disabled while attachment feedback loops
+/// and all 3D/compute extensions (pixel interlock, linear color attachments, barycentrics,
+/// mesh shaders) stay on.
 #[test]
 fn nvidia_proprietary_disables_liquid_glass_blackout_paths_and_keeps_3d_features() {
     use crate::floor::{shader_enables, MAINTENANCE8};
@@ -2716,13 +2717,13 @@ fn nvidia_proprietary_disables_liquid_glass_blackout_paths_and_keeps_3d_features
     let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
     let enables = shader_enables(&capabilities);
 
-    assert!(!capabilities.feedback_loop);
+    assert!(capabilities.feedback_loop);
+    assert!(capabilities
+        .extensions
+        .contains(&ash::ext::attachment_feedback_loop_layout::NAME));
     assert!(!capabilities.storage_read_without_format);
     assert!(!capabilities.texel_offset_operand);
     assert!(!capabilities.extensions.contains(&MAINTENANCE8));
-    assert!(!capabilities
-        .extensions
-        .contains(&ash::ext::attachment_feedback_loop_layout::NAME));
     assert!(!enables.features.contains(&VkFeature::Maintenance8));
     assert!(!enables.extensions.contains(&VkExtension::KhrMaintenance8));
 

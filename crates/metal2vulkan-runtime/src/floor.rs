@@ -1549,14 +1549,12 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
     {
         *(feature.field)(&mut features) = *(feature.field)(&mut reported);
     }
-    // NVIDIA's proprietary Vulkan driver produces corrupted (solid black) Liquid Glass
-    // surfaces and widgets on RTX 4070 SUPER (driver 616.56) when CoreAnimation reads
-    // color attachments via VK_EXT_attachment_feedback_loop_layout, omits formats via
-    // shaderStorageImageReadWithoutFormat, or uses dynamic OpImageSample* Offset via
-    // VK_KHR_maintenance8. Disable these three lossless optional paths on
-    // NVIDIA_PROPRIETARY so metal2vulkan uses its coherent shadow-copy, per-format
-    // storage read checks, and lowered offset arithmetic while preserving all 3D/compute
-    // features (mesh shaders, barycentrics, ICBs, pixel interlock, fp64, int64 atomics).
+    // On NVIDIA's proprietary Vulkan driver (driver 616.56), disable formatless storage
+    // image reads (shaderStorageImageReadWithoutFormat) and dynamic OpImageSample* Offset
+    // (VK_KHR_maintenance8) so metal2vulkan uses per-format storage read checks and lowered
+    // offset arithmetic while preserving attachment feedback loops (avoiding TB-scale shadow
+    // copies once NVIDIA runs unified_memory=true) and all 3D/compute features (mesh shaders,
+    // barycentrics, ICBs, pixel interlock, linear color attachments, fp64, int64 atomics).
     let nvidia_proprietary = device.vulkan12.driver_id == vk::DriverId::NVIDIA_PROPRIETARY;
     if nvidia_proprietary {
         features.core.shader_storage_image_read_without_format = vk::FALSE;
@@ -1567,8 +1565,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
     // The floor's limits hold the sampled-texture array's second elements
     // (`arrays::SAMPLED_ELEMENTS`): every device that meets it reads attachments.
     let attachment_reads = true;
-    let feedback_loop = !nvidia_proprietary
-        && ATTACHMENT_READ_EXTENSIONS.iter().all(|&name| listed(name))
+    let feedback_loop = ATTACHMENT_READ_EXTENSIONS.iter().all(|&name| listed(name))
         && (ATTACHMENT_READS.iter()).all(|feature| *(feature.field)(&mut reported) == vk::TRUE);
     if feedback_loop {
         for feature in ATTACHMENT_READS {
